@@ -691,19 +691,18 @@ add_subdirectory(src/ext)
 # src/ext on its own stay free of Rust.
 target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 
-# TP=2 rank control (Linux only, like TP=2 itself): the authenticated control
-# channel between the two ranks and the bulk connection that mirrors rank 0's
-# disk cache on rank 1, over TCP or an RDMA queue pair. The wire protocol is
-# the Rust tp_wire component in gufo_rust.
-if(NOT WIN32)
-add_library(gufo_tp_control STATIC src/serving/text/tp_control.cpp
+# TP=2 rank control: the authenticated control channel between the two ranks
+# and the bulk connection that mirrors rank 0's disk cache on rank 1, over TCP
+# or an RDMA queue pair. The wire protocol is the Rust tp_wire component in
+# gufo_rust. TP=2 serving is Linux only; on Windows only its tests build this.
+add_library(gufo_tp_control STATIC EXCLUDE_FROM_ALL
+  src/serving/text/tp_control.cpp
   src/serving/text/tp_bulk.cpp
   src/serving/text/tp_link.cpp)
 target_include_directories(gufo_tp_control PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(gufo_tp_control PUBLIC cxx_std_20)
 target_link_libraries(gufo_tp_control PUBLIC gufo_core gufo_platform
   gufo_logging gufo_rust Threads::Threads)
-endif()
 # The text-serving tier the gufo executable used to compile into
 # itself. Scheduler, runner pool, component text cache and InferenceBackend
 # live here; queueing, retention/admission and API policy stay on this core
@@ -1229,12 +1228,24 @@ endfunction()
   add_test(NAME strix_prompt_smoke COMMAND gufo prompt "Hello world")
   set_tests_properties(strix_prompt_smoke PROPERTIES LABELS "cpu;server;cli")
 
-  if(NOT WIN32)
   add_executable(tp_control_test tests/serving/text/tp_control_test.cpp)
   target_link_libraries(tp_control_test PRIVATE gufo_tp_control)
   add_test(NAME tp_control_test COMMAND tp_control_test)
   set_tests_properties(tp_control_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 30)
 
+  # A measurement, not a gate: it asserts no threshold and never fails on a
+  # slow result. It takes well under a second, so the CPU suite keeps it.
+  add_executable(tp_instruction_latency_test
+    tests/serving/text/tp_instruction_latency_test.cpp)
+  target_link_libraries(tp_instruction_latency_test PRIVATE gufo_tp_control)
+  add_test(NAME tp_instruction_latency_test
+    COMMAND tp_instruction_latency_test)
+  set_tests_properties(tp_instruction_latency_test PROPERTIES
+    LABELS "cpu;tp2;performance" TIMEOUT 300)
+
+  # TP=2 serving (tp_serve, tp_executor and GUFO_HAS_TP2 in gufo_serving) is
+  # Linux only.
+  if(NOT WIN32)
   # `gufo serve llm --tp-*` usage errors, and the transport the ranks choose
   # while they pair over loopback.
   add_executable(tp_serve_options_test
@@ -1250,17 +1261,6 @@ endfunction()
     add_executable(tp_link_bench tests/serving/text/tp_link_bench.cpp)
     target_link_libraries(tp_link_bench PRIVATE gufo_tp_control)
   endif()
-
-  # A measurement, not a gate: it asserts no threshold and never fails on a
-  # slow result. It takes well under a second, so the cpu run keeps it; it is
-  # not in check-pr.
-  add_executable(tp_instruction_latency_test
-    tests/serving/text/tp_instruction_latency_test.cpp)
-  target_link_libraries(tp_instruction_latency_test PRIVATE gufo_tp_control)
-  add_test(NAME tp_instruction_latency_test
-    COMMAND tp_instruction_latency_test)
-  set_tests_properties(tp_instruction_latency_test PROPERTIES
-    LABELS "cpu;tp2;performance" TIMEOUT 300)
 
   add_executable(tp_executor_test tests/serving/text/tp_executor_test.cpp)
   target_link_libraries(tp_executor_test PRIVATE gufo_cache_fake gufo_serving)
@@ -1434,12 +1434,17 @@ endfunction()
   add_test(NAME sdapi_test COMMAND sdapi_test)
   set_tests_properties(sdapi_test PROPERTIES LABELS "cpu;server;api;image")
 
-  # the trace suite simulates RLIMIT_FSIZE
-  if (NOT WIN32)
   add_executable(trace_test tests/runtime/logging/trace_test.cpp)
   target_link_libraries(trace_test PRIVATE gufo_logging gufo_json gufo_platform)
   add_test(NAME trace_test COMMAND trace_test)
   set_tests_properties(trace_test PROPERTIES LABELS "cpu;server;trace")
+
+  # the torn-record rollback simulates a full disk with RLIMIT_FSIZE
+  if (NOT WIN32)
+  add_executable(trace_posix_test tests/runtime/logging/trace_posix_test.cpp)
+  target_link_libraries(trace_posix_test PRIVATE gufo_logging gufo_json gufo_platform)
+  add_test(NAME trace_posix_test COMMAND trace_posix_test)
+  set_tests_properties(trace_posix_test PROPERTIES LABELS "cpu;server;trace")
   endif()
 
   add_executable(base64_test
@@ -1556,8 +1561,6 @@ endfunction()
   set_tests_properties(audio_buffer_test PROPERTIES
     LABELS "cpu;server;audio;asr" TIMEOUT 15)
 
-  # These HTTP/WebSocket suites drive raw POSIX sockets or fork() directly.
-  if (NOT WIN32)
   add_executable(cache_events_api_test tests/serving/api/cache_events_api_test.cpp)
   target_link_libraries(cache_events_api_test PRIVATE gufo_http)
   target_compile_options(cache_events_api_test PRIVATE -UNDEBUG)
@@ -1589,11 +1592,14 @@ endfunction()
   set_tests_properties(metrics_golden_test PROPERTIES
     LABELS "cpu;server;http;correctness" TIMEOUT 30)
 
+  # the signals suite forks and signals the serving process
+  if (NOT WIN32)
   add_executable(http_server_signals_test tests/protocol/http_server/http_server_signals_test.cpp)
   target_link_libraries(http_server_signals_test PRIVATE gufo_http)
   add_test(NAME http_server_signals_test COMMAND http_server_signals_test)
   set_tests_properties(http_server_signals_test
     PROPERTIES LABELS "cpu;server;http" TIMEOUT 60)
+  endif()
 
   add_executable(audio_websocket_test tests/serving/audio/audio_websocket_test.cpp)
   target_link_libraries(audio_websocket_test PRIVATE gufo_http)
@@ -1608,7 +1614,6 @@ endfunction()
   add_test(NAME voice_clear_desync_test COMMAND voice_clear_desync_test)
   set_tests_properties(voice_clear_desync_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 120)
-  endif()
 
   add_test(NAME serve_cli_test
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/serve/serve_test.py
@@ -2117,13 +2122,19 @@ endfunction()
   set_tests_properties(safetensors_header_test PROPERTIES
     LABELS "cpu;core;safetensors;correctness")
 
-  # the prefetch fixture uses mkstemp and mmap
-  if (NOT WIN32)
   add_executable(gguf_reader_test tests/formats/gguf/gguf_reader_test.cpp)
   target_link_libraries(gguf_reader_test PRIVATE gufo_core)
 
   add_test(NAME gguf_reader_test COMMAND gguf_reader_test)
   set_tests_properties(gguf_reader_test PROPERTIES LABELS "cpu;core;gguf;model_config")
+
+  # Truncates a file under a live mapping, which Windows refuses.
+  if (NOT WIN32)
+  add_executable(gguf_reader_posix_test tests/formats/gguf/gguf_reader_posix_test.cpp)
+  target_link_libraries(gguf_reader_posix_test PRIVATE gufo_core)
+
+  add_test(NAME gguf_reader_posix_test COMMAND gguf_reader_posix_test)
+  set_tests_properties(gguf_reader_posix_test PROPERTIES LABELS "cpu;core;gguf;model_config")
   endif()
 
   # Compares SHA-256 with OpenSSL, the implementation it replaced.
@@ -2132,14 +2143,11 @@ endfunction()
   add_test(NAME sha256_test COMMAND sha256_test)
   set_tests_properties(sha256_test PROPERTIES LABELS "cpu;core")
 
-  # the digest-cache case restores mtimes with utimensat
-  if (NOT WIN32)
   add_executable(gguf_identity_test tests/formats/gguf/gguf_identity_test.cpp)
   target_link_libraries(gguf_identity_test PRIVATE gufo_core)
 
   add_test(NAME gguf_identity_test COMMAND gguf_identity_test)
   set_tests_properties(gguf_identity_test PROPERTIES LABELS "cpu;core;gguf")
-  endif()
 
   if (TARGET gufo_minimax_h3)
   add_executable(minimax_h3_runtime_test
@@ -2487,8 +2495,7 @@ endfunction()
     set_tests_properties(npu_bfp_device_test PROPERTIES LABELS "npu" SKIP_RETURN_CODE 77)
   endif()
 
-  # the publish suite drives descriptors through dup2
-  if (NOT WIN32)
+  # POSIX also checks descriptor 0 through dup2, Linux the directory fsync
   add_executable(platform_publish_test
     tests/platform/os/platform_publish_test.cpp src/platform/os/publish.cpp)
   target_link_libraries(platform_publish_test PRIVATE Threads::Threads)
@@ -2497,7 +2504,6 @@ endfunction()
   endif()
   add_test(NAME platform_publish_test COMMAND platform_publish_test)
   set_tests_properties(platform_publish_test PROPERTIES LABELS "cpu;platform")
-  endif()
 
   # POSIX checks with mmap, Windows with a file view and QueryWorkingSetEx
   add_executable(platform_prefault_test tests/platform/os/platform_prefault_test.cpp)
