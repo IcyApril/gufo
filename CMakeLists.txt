@@ -2178,8 +2178,8 @@ endfunction()
   set_tests_properties(qwen3_tts_audio_api_test PROPERTIES
     LABELS "cpu;models;qwen3-tts;server;api;audio;quality")
 
-  # Built everywhere, so check-pr can name it; elsewhere the predictor is a
-  # stub whose Supported() is false, and the test skips.
+  # Built everywhere; without the AVX-512 flags below the predictor is a stub whose
+  # Supported() is false, and the test skips.
   add_executable(qwen3_tts_predictor_cpu_test
     tests/models/qwen3_tts/predictor_cpu_test.cpp
     src/models/qwen3_tts/npu/predictor_cpu.cpp)
@@ -2848,8 +2848,4 @@ if (BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/extension_sdk_layout_test.py ${CMAKE_BINARY_DIR})
   set_tests_properties(extension_sdk_layout_test PROPERTIES
     LABELS "cpu;repository" TIMEOUT 60)
-endif()
-
-if (BUILD_TESTING)
-  include(cmake/Checks.cmake)
 endif()
